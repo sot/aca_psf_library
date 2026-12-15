@@ -183,7 +183,8 @@ def obs_slot_psf(obsid, slot, remote_copy=True, dark_subtract=True):
     sigma-clipped pixel by pixel and averaged, and the mean image is normalized to a
     sum of 1. Bins with fewer than 10 images, or with fewer than 5 unclipped samples
     in any pixel, are skipped, so the returned dict may have fewer than ``NBINS**2``
-    entries. Images with a non-positive norm are ignored.
+    entries. Images with a non-finite or non-positive total flux are ignored. Bins
+    are also skipped if their clipped mean cannot be normalized to a positive flux.
 
     Parameters
     ----------
@@ -231,9 +232,11 @@ def obs_slot_psf(obsid, slot, remote_copy=True, dark_subtract=True):
     mid = (LOW + HI) / 2.
     rs = []
     cs = []
-    for img in images:
+    for img, image_norm in zip(images, images.sum(axis=(1, 2)), strict=True):
+        if not np.isfinite(image_norm) or image_norm <= 0:
+            continue
         try:
-            r, c, norm = centroid(np.array(img))
+            r, c, _ = centroid(np.array(img))
         except ValueError:
             # Non-positive norm, e.g. a bad or empty image after dark subtraction
             continue
@@ -275,8 +278,10 @@ def obs_slot_psf(obsid, slot, remote_copy=True, dark_subtract=True):
             continue
         # Get the mean image of the sigma-clip/masked data, throw out the mask
         mean_image = np.mean(loc_images, axis=0).data
-        # Normalize the mean image to one
-        psf_images[loc] = mean_image / np.sum(mean_image)
+        mean_norm = mean_image.sum()
+        if not np.isfinite(mean_norm) or mean_norm <= 0:
+            continue
+        psf_images[loc] = mean_image / mean_norm
 
     return psf_images, H.astype(int), rs, cs
 
@@ -653,7 +658,21 @@ def pad_psf_library(psfs):
     psfs : dict
         8x8 PSF images keyed by (row_bin, col_bin) for bins 0 to NBINS - 1. Bins -1
         and NBINS are added.
+
+    Raises
+    ------
+    ValueError
+        If any measured bins are missing. The library is left unchanged.
     """
+    missing = [
+        (row, col)
+        for row in range(NBINS)
+        for col in range(NBINS)
+        if (row, col) not in psfs
+    ]
+    if missing:
+        raise ValueError(f"Cannot pad PSF library with {len(missing)} missing bins: {missing}")
+
     def get_slices(idx):
         """Get input and output slices to shift an image axis for padding bin ``idx``.
 
